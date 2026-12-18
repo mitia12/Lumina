@@ -2153,6 +2153,24 @@ body.file-dragging .tree-row[data-kind="directory"] {
   flex: 0 0 auto;
 }
 
+.setting-select {
+  flex: 0 0 auto;
+  min-width: 92px;
+  padding: 7px 10px;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.setting-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .settings-switch-control input {
   position: absolute;
   opacity: 0;

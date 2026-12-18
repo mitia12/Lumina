@@ -20,6 +20,8 @@ const GRID_GAP = 14;
 const CARD_CAPTION_HEIGHT = 54;
 const OVERSCAN_ROWS = 4;
 const MAX_PREVIEW_HISTORY = 100;
+const PREVIEW_DURATION_OPTIONS = [2.5, 5, 10, 15, 30, 60];
+const DEFAULT_PREVIEW_DURATION = PREVIEW_DURATION_OPTIONS[0];
 const virtualCards = new Map();
 const customScrollbars = [];
 
@@ -64,6 +66,7 @@ const dom = {
   confirmDeleteToggle: document.querySelector('#confirm-delete-toggle'),
   queueAutoplayToggle: document.querySelector('#queue-autoplay-toggle'),
   restoreSessionToggle: document.querySelector('#restore-session-toggle'),
+  previewDurationSelect: document.querySelector('#preview-duration-select'),
   previewSoundToggle: document.querySelector('#preview-sound-toggle'),
   boardAutosaveToggle: document.querySelector('#board-autosave-toggle'),
   accentColor: document.querySelector('#accent-color'),
@@ -133,6 +136,7 @@ const state = {
   boardAutosave: localStorage.getItem('lumina:board-autosave') === 'true',
   previewMuted: localStorage.getItem('lumina:preview-sound') !== 'true',
   previewVolume: 1,
+  previewDuration: getStoredPreviewDuration(),
   lastPreviewMediaPath: null,
   deletingPaths: new Set(),
   preparedPaths: new Set(),
@@ -144,6 +148,16 @@ const state = {
   leftWidth: Math.min(520, Math.max(180, Number(localStorage.getItem('lumina:left-width')) || 280)),
   rightWidth: Math.max(260, Number(localStorage.getItem('lumina:right-width')) || 360)
 };
+
+function getStoredPreviewDuration() {
+  const stored = Number(localStorage.getItem('lumina:preview-duration'));
+  return PREVIEW_DURATION_OPTIONS.includes(stored) ? stored : DEFAULT_PREVIEW_DURATION;
+}
+
+function previewUrlFor(item) {
+  if (!item?.previewUrl) return null;
+  return `${item.previewUrl}&duration=${encodeURIComponent(state.previewDuration)}`;
+}
 
 function getStoredMediaFilters() {
   try {
@@ -1078,7 +1092,8 @@ async function prepareMediaInBackground(items, requestId) {
   try {
     await window.lumina.prepareMedia(
       items.map((item) => ({ path: item.path, kind: item.kind })),
-      requestId
+      requestId,
+      state.previewDuration
     );
     for (const item of items) state.preparedPaths.add(item.path);
     const itemsToWarm = items.filter((item) => !state.warmedPaths.has(item.path));
@@ -1110,7 +1125,7 @@ function isAutoplayMedia(item) {
 async function warmMediaCache(items, requestId, quiet) {
   const resources = items.flatMap((item) => (
     item.kind === 'video'
-      ? [item.thumbnailUrl, item.previewUrl]
+      ? [item.thumbnailUrl, previewUrlFor(item)]
       : isAnimatedImage(item) ? [item.thumbnailUrl, item.url] : [item.thumbnailUrl]
   )).filter(Boolean);
   let nextIndex = 0;
@@ -1409,7 +1424,7 @@ function createMediaCard(item) {
     mediaElement.addEventListener('load', () => card.classList.remove('loading-media'), { once: true });
   } else {
     mediaElement = document.createElement('video');
-    mediaElement.dataset.src = item.previewUrl || item.url;
+    mediaElement.dataset.src = previewUrlFor(item) || item.url;
     mediaElement.poster = item.thumbnailUrl || '';
     mediaElement.muted = true;
     mediaElement.loop = true;
@@ -1461,8 +1476,9 @@ function createMediaCard(item) {
       selectMedia(item);
     }
   });
-  if (item.kind === 'video' && useThumbnail && item.previewUrl) {
-    card.dataset.previewUrl = item.previewUrl;
+  const previewUrl = previewUrlFor(item);
+  if (item.kind === 'video' && useThumbnail && previewUrl) {
+    card.dataset.previewUrl = previewUrl;
     previewWarmObserver.observe(card);
   }
   return card;
@@ -1630,7 +1646,7 @@ function createHistoryPreviewItem(item, index, options = {}) {
   } else if (item.kind === 'video') {
     const video = document.createElement('video');
     configurePreviewMedia(video, item);
-    video.src = item.url;
+    video.src = previewUrlFor(item) || item.url;
     video.poster = item.thumbnailUrl || '';
     video.controls = true;
     video.loop = state.loopVideoPaths.has(item.path);
@@ -1735,7 +1751,7 @@ async function renderPreview(item, options = {}) {
   } else if (item.kind === 'video') {
     mediaElement = document.createElement('video');
     configurePreviewMedia(mediaElement, item);
-    mediaElement.src = item.url;
+    mediaElement.src = previewUrlFor(item) || item.url;
     mediaElement.controls = true;
     mediaElement.loop = state.loopVideoPaths.has(item.path);
     mediaElement.preload = 'metadata';
@@ -2359,6 +2375,18 @@ function closeSettings() {
   dom.settingsButton.focus();
 }
 
+function applyPreviewDuration() {
+  if (whiteboard.current) return;
+  if (state.previewHistoryEnabled) {
+    if (state.previewHistory.length) renderPreviewHistory();
+    else renderEmptyPreview();
+  } else if (state.selected) {
+    renderPreview(state.selected);
+  } else {
+    renderEmptyPreview();
+  }
+}
+
 function applyThemeInputs() {
   applyTheme({
     accent: dom.accentColor.value,
@@ -2401,6 +2429,12 @@ dom.boardAutosaveToggle.addEventListener('change', () => {
   state.boardAutosave = dom.boardAutosaveToggle.checked;
   localStorage.setItem('lumina:board-autosave', String(state.boardAutosave));
   whiteboard.autosavePreferenceChanged();
+});
+dom.previewDurationSelect.addEventListener('change', () => {
+  const nextDuration = Number(dom.previewDurationSelect.value);
+  state.previewDuration = PREVIEW_DURATION_OPTIONS.includes(nextDuration) ? nextDuration : DEFAULT_PREVIEW_DURATION;
+  localStorage.setItem('lumina:preview-duration', String(state.previewDuration));
+  applyPreviewDuration();
 });
 dom.previewSoundToggle.addEventListener('change', () => {
   state.previewSoundEnabled = dom.previewSoundToggle.checked;
@@ -2539,6 +2573,7 @@ bindResizer(dom.rightResizer, 'right');
 dom.confirmDeleteToggle.checked = state.confirmBeforeDelete;
 dom.queueAutoplayToggle.checked = state.queueAutoplay;
 dom.previewHistoryToggle.checked = state.previewHistoryEnabled;
+dom.previewDurationSelect.value = String(state.previewDuration);
 dom.previewSoundToggle.checked = state.previewSoundEnabled;
 dom.boardAutosaveToggle.checked = state.boardAutosave;
 syncMediaFilters();

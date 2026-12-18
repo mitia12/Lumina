@@ -54,6 +54,14 @@ let externalDragIcon = null;
 const cancelledExternalDrags = new Set();
 const PREVIEW_CACHE_LIMIT = 1.5 * 1024 * 1024 * 1024;
 const THUMBNAIL_CACHE_LIMIT = 768 * 1024 * 1024;
+const DEFAULT_PREVIEW_DURATION = 2.5;
+const MAX_PREVIEW_DURATION = 120;
+
+function normalizePreviewDuration(value) {
+  const duration = Number(value);
+  if (!Number.isFinite(duration) || duration <= 0) return DEFAULT_PREVIEW_DURATION;
+  return Math.round(Math.min(MAX_PREVIEW_DURATION, Math.max(0.5, duration)) * 10) / 10;
+}
 
 function runThumbnailJob(task) {
   return new Promise((resolve, reject) => {
@@ -80,8 +88,8 @@ function resolvedFfmpegPath() {
   return app.isPackaged ? bundledFfmpegPath.replace('app.asar', 'app.asar.unpacked') : bundledFfmpegPath;
 }
 
-function previewCachePath(filePath, stat) {
-  const key = createHash('sha1').update(`${filePath}|${stat.size}|${stat.mtimeMs}`).digest('hex');
+function previewCachePath(filePath, stat, duration) {
+  const key = createHash('sha1').update(`${filePath}|${stat.size}|${stat.mtimeMs}|${duration}s`).digest('hex');
   return path.join(previewCacheDirectory, `${key}.webm`);
 }
 
@@ -144,11 +152,11 @@ async function ensureThumbnail(filePath, stat) {
   return jpeg;
 }
 
-function runFfmpegPreview(sourcePath, outputPath) {
+function runFfmpegPreview(sourcePath, outputPath, duration) {
   return new Promise((resolve, reject) => {
     const temporaryPath = `${outputPath}.${process.pid}.${Date.now()}.tmp.webm`;
     const args = [
-      '-hide_banner', '-loglevel', 'error', '-ss', '0', '-i', sourcePath, '-t', '2.5',
+      '-hide_banner', '-loglevel', 'error', '-ss', '0', '-i', sourcePath, '-t', String(duration),
       '-vf', 'scale=360:202:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=12',
       '-an', '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '220k',
       '-maxrate', '300k', '-bufsize', '600k', '-threads', '2', '-f', 'webm', '-y', temporaryPath
@@ -182,7 +190,7 @@ function drainPreviewJobs() {
   while (activePreviewJobs < 2 && previewJobs.length) {
     const job = previewJobs.shift();
     activePreviewJobs += 1;
-    runFfmpegPreview(job.sourcePath, job.outputPath)
+    runFfmpegPreview(job.sourcePath, job.outputPath, job.duration)
       .then(job.resolve, job.reject)
       .finally(() => {
         activePreviewJobs -= 1;
@@ -192,8 +200,9 @@ function drainPreviewJobs() {
   }
 }
 
-async function ensureVideoPreview(sourcePath, stat) {
-  const outputPath = previewCachePath(sourcePath, stat);
+async function ensureVideoPreview(sourcePath, stat, duration = DEFAULT_PREVIEW_DURATION) {
+  const previewDuration = normalizePreviewDuration(duration);
+  const outputPath = previewCachePath(sourcePath, stat, previewDuration);
   try {
     await fs.access(outputPath);
     const now = new Date();
@@ -203,7 +212,7 @@ async function ensureVideoPreview(sourcePath, stat) {
 
   if (previewJobsByKey.has(outputPath)) return previewJobsByKey.get(outputPath);
   const promise = new Promise((resolve, reject) => {
-    previewJobs.push({ sourcePath, outputPath, resolve, reject });
+    previewJobs.push({ sourcePath, outputPath, duration: previewDuration, resolve, reject });
     drainPreviewJobs();
   });
   previewJobsByKey.set(outputPath, promise);
@@ -412,7 +421,8 @@ async function servePreviewRequest(request) {
     const requestUrl = new URL(request.url);
     const sourcePath = requireSafePath(decodeURIComponent(requestUrl.searchParams.get('path') || ''));
     const stat = await fs.stat(sourcePath);
-    const previewPath = await ensureVideoPreview(sourcePath, stat);
+    const duration = normalizePreviewDuration(requestUrl.searchParams.get('duration'));
+    const previewPath = await ensureVideoPreview(sourcePath, stat, duration);
     return await streamFileRequest(request, previewPath, 'video/webm', 'private, max-age=31536000, immutable');
   } catch {
     return serveMediaRequest(request);
@@ -602,7 +612,8 @@ async function restoreSession() {
   }
 }
 
-async function prepareMediaItems(sender, items, requestId) {
+async function prepareMediaItems(sender, items, requestId, previewDuration) {
+  const duration = normalizePreviewDuration(previewDuration);
   const uniqueItems = [...new Map((Array.isArray(items) ? items : []).map((item) => [item.path, item])).values()];
   const total = uniqueItems.length;
   let nextIndex = 0;
@@ -621,7 +632,7 @@ async function prepareMediaItems(sender, items, requestId) {
         const stat = await fs.stat(filePath);
         const tasks = [];
         if (item.kind === 'image' || item.kind === 'video' || item.kind === 'audio') tasks.push(ensureThumbnail(filePath, stat));
-        if (item.kind === 'video') tasks.push(ensureVideoPreview(filePath, stat));
+        if (item.kind === 'video') tasks.push(ensureVideoPreview(filePath, stat, duration));
         await Promise.all(tasks);
       } catch {
         errors += 1;
@@ -741,7 +752,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('folder:children', (_event, directoryPath) => readVisibleChildren(directoryPath));
   ipcMain.handle('folder:media', (_event, directoryPath, recursive) => listMedia(directoryPath, Boolean(recursive)));
-  ipcMain.handle('folder:prepare', (event, items, requestId) => prepareMediaItems(event.sender, items, requestId));
+  ipcMain.handle('folder:prepare', (event, items, requestId, previewDuration) => prepareMediaItems(event.sender, items, requestId, previewDuration));
   ipcMain.handle('item:info', async (_event, itemPath) => {
     const safePath = requireSafePath(itemPath);
     const stat = await fs.stat(safePath);
