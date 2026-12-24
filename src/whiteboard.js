@@ -438,7 +438,7 @@ class Whiteboard {
             media.src = item.url; media.draggable = false;
             if (item.kind === 'image') media.alt = item.name;
             else { media.preload = 'metadata'; media.muted = true; }
-            if (item.kind === 'video' && item.thumbnailUrl) media.poster = item.thumbnailUrl;
+            if (item.kind === 'video' && item.thumbnailUrl) media.poster = thumbnailUrlFor(item);
             media.addEventListener('error', () => { body.classList.add('board-media-error'); body.title = 'Не удалось загрузить файл'; });
             body.append(media);
             if (item.kind !== 'image') this.mediaControls(body, media, item.kind);

@@ -72,6 +72,11 @@
                 <span class="switch"></span>
                 <span>С подпапками</span>
               </label>
+              <label class="switch-control" title="Показывать миниатюры и видео-предпросмотр в высоком разрешении">
+                <input type="checkbox" id="preview-quality-toggle" />
+                <span class="switch"></span>
+                <span>Высокое разрешение</span>
+              </label>
               <button class="button ghost" id="play-all-button" disabled>
                 <svg class="play-icon" viewBox="0 0 24 24"><path d="m9 7 8 5-8 5V7Z"/></svg>
                 <svg class="pause-icon" viewBox="0 0 24 24"><path d="M9 7v10M15 7v10"/></svg>
@@ -79,7 +84,7 @@
               </button>
               <div class="zoom-control" title="Размер элементов">
                 <svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/></svg>
-                <input id="zoom-slider" type="range" min="140" max="420" value="230" step="10" aria-label="Размер элементов" />
+                <input id="zoom-slider" type="range" min="140" max="800" value="230" step="10" aria-label="Размер элементов" />
               </div>
             </div>
             <div class="media-type-filters" role="group" aria-label="Отображаемые типы файлов">

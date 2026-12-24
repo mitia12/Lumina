@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('lumina', {
   trashRoot: (rootPath) => ipcRenderer.invoke('root:trash', rootPath),
   getChildren: (directoryPath) => ipcRenderer.invoke('folder:children', directoryPath),
   getMedia: (directoryPath, recursive) => ipcRenderer.invoke('folder:media', directoryPath, recursive),
-  prepareMedia: (items, requestId, previewDuration) => ipcRenderer.invoke('folder:prepare', items, requestId, previewDuration),
+  prepareMedia: (items, requestId, previewDuration, previewQuality) => ipcRenderer.invoke('folder:prepare', items, requestId, previewDuration, previewQuality),
   getItemInfo: (itemPath) => ipcRenderer.invoke('item:info', itemPath),
   moveToTrash: (itemPath) => ipcRenderer.invoke('item:trash', itemPath),
   revealItem: (itemPath) => ipcRenderer.invoke('item:reveal', itemPath),

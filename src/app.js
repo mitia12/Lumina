@@ -35,6 +35,7 @@ const dom = {
   mediaSummary: document.querySelector('#media-summary'),
   mediaFilters: [...document.querySelectorAll('.media-filter')],
   recursive: document.querySelector('#recursive-toggle'),
+  previewQuality: document.querySelector('#preview-quality-toggle'),
   playAll: document.querySelector('#play-all-button'),
   playAllLabel: document.querySelector('#play-all-button span'),
   zoom: document.querySelector('#zoom-slider'),
@@ -137,6 +138,8 @@ const state = {
   previewMuted: localStorage.getItem('lumina:preview-sound') !== 'true',
   previewVolume: 1,
   previewDuration: getStoredPreviewDuration(),
+  previewHighQuality: localStorage.getItem('lumina:preview-quality') === 'true',
+  previewQualityVersion: 0,
   lastPreviewMediaPath: null,
   deletingPaths: new Set(),
   preparedPaths: new Set(),
@@ -144,7 +147,7 @@ const state = {
   preparingPaths: new Set(),
   loopVideoPaths: new Set(),
   virtual: { columns: 1, cardWidth: 230, rowHeight: 240, start: -1, end: -1 },
-  tileSize: Math.min(420, Math.max(140, storedTileSize)),
+  tileSize: Math.min(800, Math.max(140, storedTileSize)),
   leftWidth: Math.min(520, Math.max(180, Number(localStorage.getItem('lumina:left-width')) || 280)),
   rightWidth: Math.max(260, Number(localStorage.getItem('lumina:right-width')) || 360)
 };
@@ -156,7 +159,13 @@ function getStoredPreviewDuration() {
 
 function previewUrlFor(item) {
   if (!item?.previewUrl) return null;
-  return `${item.previewUrl}&duration=${encodeURIComponent(state.previewDuration)}`;
+  const quality = state.previewHighQuality ? '&quality=high' : '';
+  return `${item.previewUrl}&duration=${encodeURIComponent(state.previewDuration)}${quality}`;
+}
+
+function thumbnailUrlFor(item) {
+  if (!item?.thumbnailUrl) return null;
+  return state.previewHighQuality ? `${item.thumbnailUrl}&quality=high` : item.thumbnailUrl;
 }
 
 function getStoredMediaFilters() {
@@ -1089,22 +1098,27 @@ async function loadMedia(options = {}) {
 }
 
 async function prepareMediaInBackground(items, requestId) {
+  const qualityVersion = state.previewQualityVersion;
   try {
     await window.lumina.prepareMedia(
       items.map((item) => ({ path: item.path, kind: item.kind })),
       requestId,
-      state.previewDuration
+      state.previewDuration,
+      state.previewHighQuality ? 'high' : 'standard'
     );
+    if (qualityVersion !== state.previewQualityVersion) return;
     for (const item of items) state.preparedPaths.add(item.path);
     const itemsToWarm = items.filter((item) => !state.warmedPaths.has(item.path));
     await warmMediaCache(itemsToWarm, requestId, true);
-    if (requestId === state.requestId) {
+    if (requestId === state.requestId && qualityVersion === state.previewQualityVersion) {
       for (const item of itemsToWarm) state.warmedPaths.add(item.path);
     }
   } catch {
     // Cards still load lazily when optional background preparation fails.
   } finally {
-    for (const item of items) state.preparingPaths.delete(item.path);
+    if (qualityVersion === state.previewQualityVersion) {
+      for (const item of items) state.preparingPaths.delete(item.path);
+    }
   }
 }
 
@@ -1125,8 +1139,8 @@ function isAutoplayMedia(item) {
 async function warmMediaCache(items, requestId, quiet) {
   const resources = items.flatMap((item) => (
     item.kind === 'video'
-      ? [item.thumbnailUrl, previewUrlFor(item)]
-      : isAnimatedImage(item) ? [item.thumbnailUrl, item.url] : [item.thumbnailUrl]
+      ? [thumbnailUrlFor(item), previewUrlFor(item)]
+      : isAnimatedImage(item) ? [thumbnailUrlFor(item), item.url] : [thumbnailUrlFor(item)]
   )).filter(Boolean);
   let nextIndex = 0;
   let completed = 0;
@@ -1362,15 +1376,16 @@ function createMediaCard(item) {
   frame.className = 'media-frame';
   let mediaElement;
   const animatedImage = isAnimatedImage(item);
+  const thumbnailUrl = thumbnailUrlFor(item);
   const useThumbnail = (item.kind !== 'video' && !animatedImage) || !state.autoplay;
   if (item.kind === 'audio') {
     mediaElement = document.createElement('div');
     mediaElement.className = 'audio-card-visual';
     mediaElement.innerHTML = `<span class="audio-card-icon">${ICONS.audio}</span><span class="audio-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`;
-    if (item.thumbnailUrl) {
+    if (thumbnailUrl) {
       const cover = document.createElement('img');
       cover.className = 'audio-cover';
-      cover.src = item.thumbnailUrl;
+      cover.src = thumbnailUrl;
       cover.alt = '';
       cover.loading = 'lazy';
       cover.decoding = 'async';
@@ -1403,7 +1418,7 @@ function createMediaCard(item) {
     card.classList.remove('loading-media');
   } else if (useThumbnail) {
     mediaElement = document.createElement('img');
-    mediaElement.src = item.thumbnailUrl || item.url;
+    mediaElement.src = thumbnailUrl || item.url;
     mediaElement.alt = item.name;
     mediaElement.loading = 'lazy';
     mediaElement.decoding = 'async';
@@ -1425,7 +1440,7 @@ function createMediaCard(item) {
   } else {
     mediaElement = document.createElement('video');
     mediaElement.dataset.src = previewUrlFor(item) || item.url;
-    mediaElement.poster = item.thumbnailUrl || '';
+    mediaElement.poster = thumbnailUrl || '';
     mediaElement.muted = true;
     mediaElement.loop = true;
     mediaElement.playsInline = true;
@@ -1647,7 +1662,7 @@ function createHistoryPreviewItem(item, index, options = {}) {
     const video = document.createElement('video');
     configurePreviewMedia(video, item);
     video.src = previewUrlFor(item) || item.url;
-    video.poster = item.thumbnailUrl || '';
+    video.poster = thumbnailUrlFor(item) || '';
     video.controls = true;
     video.loop = state.loopVideoPaths.has(item.path);
     video.preload = index === 0 ? 'metadata' : 'none';
@@ -1659,9 +1674,10 @@ function createHistoryPreviewItem(item, index, options = {}) {
     const artwork = document.createElement('div');
     artwork.className = 'history-audio-art';
     artwork.innerHTML = ICONS.audio;
-    if (item.thumbnailUrl) {
+    const thumbnailUrl = thumbnailUrlFor(item);
+    if (thumbnailUrl) {
       const cover = document.createElement('img');
-      cover.src = item.thumbnailUrl;
+      cover.src = thumbnailUrl;
       cover.alt = '';
       cover.loading = index === 0 ? 'eager' : 'lazy';
       cover.addEventListener('error', () => cover.remove(), { once: true });
@@ -1761,10 +1777,11 @@ async function renderPreview(item, options = {}) {
     const artwork = document.createElement('div');
     artwork.className = 'audio-preview-art';
     artwork.innerHTML = `${ICONS.audio}<span>Аудио</span>`;
-    if (item.thumbnailUrl) {
+    const thumbnailUrl = thumbnailUrlFor(item);
+    if (thumbnailUrl) {
       const cover = document.createElement('img');
       cover.className = 'audio-preview-cover';
-      cover.src = item.thumbnailUrl;
+      cover.src = thumbnailUrl;
       cover.alt = '';
       cover.addEventListener('load', () => artwork.classList.add('has-cover'), { once: true });
       cover.addEventListener('error', () => cover.remove(), { once: true });
@@ -2402,6 +2419,16 @@ dom.recursive.addEventListener('change', async () => {
   persistSession();
   await loadMedia();
 });
+dom.previewQuality.addEventListener('change', async () => {
+  state.previewHighQuality = dom.previewQuality.checked;
+  localStorage.setItem('lumina:preview-quality', String(state.previewHighQuality));
+  state.previewQualityVersion += 1;
+  state.preparedPaths.clear();
+  state.warmedPaths.clear();
+  state.preparingPaths.clear();
+  applyPreviewDuration();
+  if (state.currentDirectory) await loadMedia();
+});
 dom.playAll.addEventListener('click', () => setAutoplay(!state.autoplay));
 dom.zoom.addEventListener('input', () => {
   state.tileSize = Number(dom.zoom.value);
@@ -2574,6 +2601,7 @@ dom.confirmDeleteToggle.checked = state.confirmBeforeDelete;
 dom.queueAutoplayToggle.checked = state.queueAutoplay;
 dom.previewHistoryToggle.checked = state.previewHistoryEnabled;
 dom.previewDurationSelect.value = String(state.previewDuration);
+dom.previewQuality.checked = state.previewHighQuality;
 dom.previewSoundToggle.checked = state.previewSoundEnabled;
 dom.boardAutosaveToggle.checked = state.boardAutosave;
 syncMediaFilters();
