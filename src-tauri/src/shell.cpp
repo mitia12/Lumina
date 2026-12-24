@@ -12,6 +12,13 @@
 #include <memory>
 
 using Microsoft::WRL::ComPtr;
+
+extern "C" void shell_set_taskbar_icon(HWND window) {
+    // Tauri embeds the application icon as IDI_APPLICATION and sets ICON_SMALL.
+    auto icon = LoadImageW(GetModuleHandleW(nullptr), IDI_APPLICATION, IMAGE_ICON, 64, 64, LR_SHARED);
+    if (icon) SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+}
+
 struct Apartment {
     HRESULT status = OleInitialize(nullptr);
     ~Apartment() { if (SUCCEEDED(status)) OleUninitialize(); }

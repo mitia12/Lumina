@@ -11,6 +11,7 @@ mod sys {
     use super::*;
     use std::{ffi::c_void, os::windows::ffi::OsStrExt};
     extern "C" {
+        fn shell_set_taskbar_icon(window: *mut c_void);
         fn shell_trash(p: *const u16) -> i32;
         fn shell_show(p: *const u16) -> i32;
         fn shell_files(names: *const *const u16, count: u32, drag: i32, image: i32) -> i32;
@@ -22,6 +23,11 @@ mod sys {
     }
     fn wide(p: &Path) -> Vec<u16> {
         p.as_os_str().encode_wide().chain([0]).collect()
+    }
+    pub fn set_taskbar_icon(window: &tauri::WebviewWindow) {
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe { shell_set_taskbar_icon(hwnd.0) }
+        }
     }
     pub fn trash(p: &Path) -> Result<()> {
         ensure!(

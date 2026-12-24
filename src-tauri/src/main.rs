@@ -412,6 +412,10 @@ fn main() {
             cache.submit(lib.clone(), req, reply)
         })
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                platform::set_taskbar_icon(&window);
+            }
             app.state::<Arc<Library>>().watch(app.handle());
             Ok(())
         })
