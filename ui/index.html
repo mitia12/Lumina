@@ -338,6 +338,22 @@
         </div>
       </div>
     </div>
+    <dialog id="media-viewer" aria-label="Крупный просмотр" aria-describedby="viewer-name">
+      <header class="viewer-caption" aria-live="polite" aria-atomic="true">
+        <span id="viewer-name"></span>
+        <span id="viewer-count"></span>
+      </header>
+      <button class="icon-button" id="viewer-close" title="Закрыть (Esc)" aria-label="Закрыть просмотр" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+      <button class="icon-button" id="viewer-prev" title="Назад (←)" aria-label="Предыдущий файл">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      </button>
+      <div id="viewer-stage"></div>
+      <button class="icon-button" id="viewer-next" title="Вперёд (→)" aria-label="Следующий файл">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+      </button>
+    </dialog>
     <script src="bridge.js"></script>
     <script src="whiteboard.js"></script>
     <script src="app.js"></script>

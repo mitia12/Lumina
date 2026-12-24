@@ -311,7 +311,7 @@ const previewWarmObserver = new IntersectionObserver((entries) => {
 }, { root: dom.galleryScroll, threshold: 0.12 });
 
 function syncVideoPlayback(video) {
-  if (state.autoplay && video.dataset.inView === 'true') {
+  if (!viewer.dialog.open && state.autoplay && video.dataset.inView === 'true') {
     video.play().catch(() => {});
   } else {
     video.pause();
@@ -1320,6 +1320,7 @@ function createMediaCard(item) {
   card.append(frame, caption);
 
   card.addEventListener('click', (event) => selectMediaWithModifiers(item, event));
+  bindViewer(card, item);
   card.addEventListener('contextmenu', (event) => showFileContextMenu(event, item));
   card.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
@@ -1334,6 +1335,204 @@ function createMediaCard(item) {
   }
   return card;
 }
+
+const VIEWER_INITIAL_ZOOM = 0.72;
+const viewer = {
+  dialog: document.querySelector('#media-viewer'),
+  stage: document.querySelector('#viewer-stage'),
+  name: document.querySelector('#viewer-name'),
+  count: document.querySelector('#viewer-count'),
+  prev: document.querySelector('#viewer-prev'),
+  next: document.querySelector('#viewer-next'),
+  pendingImage: null,
+  items: [],
+  index: 0,
+  zoom: VIEWER_INITIAL_ZOOM,
+  x: 0,
+  y: 0
+};
+
+function isViewerMedia(item) {
+  return item.kind === 'image' || item.kind === 'video';
+}
+
+function bindViewer(element, item) {
+  if (!isViewerMedia(item)) return;
+  element.addEventListener('dblclick', event => {
+    if (event.button !== 0 || event.ctrlKey || event.shiftKey || event.target.closest('button')) return;
+    event.preventDefault();
+    // Use the entire filtered gallery, including cards outside the virtual viewport.
+    viewer.items = state.media.filter(isViewerMedia);
+    viewer.index = viewer.items.findIndex(entry => entry.path === item.path);
+    if (viewer.index < 0) {
+      // The preview may show a file from a different folder.
+      viewer.items = [item];
+      viewer.index = 0;
+    }
+    viewer.zoom = VIEWER_INITIAL_ZOOM;
+    viewer.dialog.showModal();
+    document.querySelectorAll('.app-shell video, .app-shell audio').forEach(media => media.pause());
+    viewer.prev.classList.toggle('hidden', viewer.items.length < 2);
+    viewer.next.classList.toggle('hidden', viewer.items.length < 2);
+    renderViewer();
+  });
+}
+
+function clearViewerStage(keepImage = false) {
+  if (viewer.pendingImage) {
+    viewer.pendingImage.removeAttribute('src');
+    viewer.pendingImage = null;
+  }
+  if (keepImage && viewer.stage.querySelector('img')) return;
+  const video = viewer.stage.querySelector('video');
+  if (video) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  viewer.stage.replaceChildren();
+}
+
+function positionViewerImage(image, zoom, x, y) {
+  // Keep each axis centered until the image fills that side of the stage.
+  const limitX = Math.max(0, (image.offsetWidth * zoom - viewer.stage.clientWidth) / 2);
+  const limitY = Math.max(0, (image.offsetHeight * zoom - viewer.stage.clientHeight) / 2);
+  viewer.zoom = zoom;
+  viewer.x = Math.max(-limitX, Math.min(limitX, x));
+  viewer.y = Math.max(-limitY, Math.min(limitY, y));
+  image.style.transform = `translate(${viewer.x}px, ${viewer.y}px) scale(${zoom})`;
+  image.style.borderRadius = `${12 / zoom}px`;
+  image.classList.toggle('can-pan', limitX > 0 || limitY > 0);
+}
+
+viewer.dialog.addEventListener('wheel', event => {
+  const image = viewer.stage.querySelector('img');
+  if ((!image && !viewer.pendingImage) || !event.deltaY) return;
+  event.preventDefault();
+  const rect = viewer.stage.getBoundingClientRect();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+  const zoom = Math.max(0.2, Math.min(8, viewer.zoom * Math.exp(-event.deltaY * unit * 0.002)));
+  if (!image) {
+    viewer.zoom = zoom;
+    return;
+  }
+  const ratio = zoom / viewer.zoom;
+  const x = event.clientX - rect.left - rect.width / 2;
+  const y = event.clientY - rect.top - rect.height / 2;
+  positionViewerImage(image, zoom, x + (viewer.x - x) * ratio, y + (viewer.y - y) * ratio);
+}, { passive: false });
+
+new ResizeObserver(() => {
+  const image = viewer.stage.querySelector('img');
+  if (image) positionViewerImage(image, viewer.zoom, viewer.x, viewer.y);
+}).observe(viewer.stage);
+
+async function showViewerImage(item) {
+  const image = new Image();
+  viewer.pendingImage = image;
+  image.alt = item.name;
+  image.draggable = false;
+  // Decode off-screen. A later navigation or close invalidates this request.
+  const sources = [item.url];
+  if (item.thumbnailUrl) sources.push(`${item.thumbnailUrl}&quality=high`);
+  for (const src of sources) {
+    image.src = src;
+    try {
+      await image.decode();
+    } catch {
+      if (viewer.pendingImage !== image) return;
+      continue;
+    }
+    if (viewer.pendingImage !== image) return;
+    viewer.pendingImage = null;
+    image.style.width = `${100 * image.naturalWidth / image.naturalHeight}cqh`;
+    // Replace and position synchronously, before the next paint.
+    viewer.stage.replaceChildren(image);
+    positionViewerImage(image, viewer.zoom, 0, 0);
+    bindViewerPan(image);
+    return;
+  }
+  viewer.pendingImage = null;
+  viewer.stage.textContent = 'Не удалось открыть изображение';
+}
+
+function bindViewerPan(image) {
+  image.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary || !image.classList.contains('can-pan')) return;
+    image.setPointerCapture(event.pointerId);
+    let lastX = event.clientX;
+    let lastY = event.clientY;
+    image.onpointermove = move => {
+      if (move.pointerId !== event.pointerId) return;
+      positionViewerImage(image, viewer.zoom, viewer.x + move.clientX - lastX, viewer.y + move.clientY - lastY);
+      lastX = move.clientX;
+      lastY = move.clientY;
+    };
+    image.onlostpointercapture = () => { image.onpointermove = null; };
+  });
+}
+
+function renderViewer() {
+  const item = viewer.items[viewer.index];
+  clearViewerStage(item.kind === 'image');
+  viewer.name.textContent = item.name;
+  viewer.name.title = item.name;
+  viewer.count.textContent = `${viewer.index + 1} / ${viewer.items.length}`;
+  if (item.kind === 'image') {
+    void showViewerImage(item);
+    return;
+  }
+
+  const media = document.createElement('video');
+  media.addEventListener('resize', () => {
+    if (media.videoHeight) media.style.width = `${100 * media.videoWidth / media.videoHeight}cqh`;
+  });
+  configurePreviewMedia(media, item);
+  media.controls = true;
+  media.playsInline = true;
+  media.loop = state.loopVideoPaths.has(item.path);
+  media.disablePictureInPicture = true;
+  media.setAttribute('controlslist', 'nofullscreen');
+  media.addEventListener('dblclick', event => event.preventDefault());
+  media.addEventListener('error', () => {
+    if (media.isConnected) viewer.stage.textContent = 'Не удалось воспроизвести видео';
+  });
+  viewer.stage.append(media);
+  media.src = item.url;
+  media.play().catch(() => {});
+}
+
+function stepViewer(direction) {
+  const length = viewer.items.length;
+  if (length < 2) return;
+  viewer.index = (viewer.index + direction + length) % length;
+  renderViewer();
+}
+
+function closeViewer() {
+  const item = viewer.items[viewer.index];
+  clearViewerStage();
+  viewer.items = [];
+  viewer.dialog.close();
+  const index = state.media.findIndex(entry => entry.path === item.path);
+  if (index >= 0 && state.selected?.path !== item.path) {
+    selectMedia(state.media[index]);
+    scrollToMediaIndex(index);
+    virtualCards.get(index)?.focus({ preventScroll: true });
+  }
+  dom.grid.querySelectorAll('video').forEach(syncVideoPlayback);
+}
+
+viewer.prev.addEventListener('click', () => stepViewer(-1));
+viewer.next.addEventListener('click', () => stepViewer(1));
+document.querySelector('#viewer-close').addEventListener('click', closeViewer);
+viewer.dialog.addEventListener('click', event => {
+  if (event.target === viewer.dialog || event.target === viewer.stage) closeViewer();
+});
+viewer.dialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  closeViewer();
+});
 
 function selectMedia(item, options = {}) {
   state.selectedPaths = new Set([item.path]);
@@ -1448,6 +1647,7 @@ function configurePreviewMedia(media, item) {
 }
 
 function previewPlaybackTarget() {
+  if (viewer.dialog.open) return viewer.stage.querySelector('video');
   const fullscreen = document.fullscreenElement;
   if (fullscreen) {
     const media = fullscreen.matches('video, audio') ? fullscreen : fullscreen.querySelector('video, audio');
@@ -1468,6 +1668,7 @@ function togglePreviewPlayback(media) {
 }
 
 function previewShortcutAvailable() {
+  if (viewer.dialog.open) return Boolean(previewPlaybackTarget());
   if (whiteboard.current) return false;
   const active = document.activeElement;
   const isEditing = active?.matches('input, textarea, select') || active?.isContentEditable;
@@ -1535,6 +1736,7 @@ function createHistoryPreviewItem(item, index, options = {}) {
   const name = document.createElement('h3');
   name.className = 'preview-history-name';
   name.textContent = item.name;
+  bindViewer(stage, item);
   entry.append(stage, name);
   entry.addEventListener('contextmenu', (event) => showFileContextMenu(event, item));
   return entry;
@@ -1708,6 +1910,7 @@ async function renderPreview(item, options = {}) {
   actions.append(reveal, remove);
 
   details.append(title, kind, list, actions);
+  bindViewer(stage, item);
   active.append(stage, details);
   active.addEventListener('contextmenu', (event) => showFileContextMenu(event, item));
   dom.preview.replaceChildren(active);
@@ -2499,6 +2702,16 @@ for (const type of ['keydown', 'keyup']) {
 }
 
 window.addEventListener('keydown', (event) => {
+  if (viewer.dialog.open) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeViewer();
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      stepViewer(event.key === 'ArrowLeft' ? -1 : 1);
+    }
+    return;
+  }
   const tag = event.target.tagName;
   if (event.ctrlKey && !event.altKey && !event.metaKey && (event.code === 'Space' || event.key === ' ') && whiteboard.current) {
     event.preventDefault(); event.stopPropagation(); whiteboard.homeObjects(); return;
