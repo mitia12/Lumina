@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; img-src 'self' data: lumina-media:; media-src 'self' lumina-media:; connect-src 'self' lumina-media:; style-src 'self'; script-src 'self';"
+      content="default-src 'self'; img-src 'self' data: lumina: http://lumina.localhost; media-src 'self' lumina: http://lumina.localhost; connect-src 'self' ipc: http://ipc.localhost lumina: http://lumina.localhost; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'; script-src 'self';"
     />
     <title>Lumina Gallery</title>
     <link rel="stylesheet" href="styles.css" />
@@ -338,7 +338,9 @@
         </div>
       </div>
     </div>
+    <script src="bridge.js"></script>
     <script src="whiteboard.js"></script>
     <script src="app.js"></script>
+    <script src="navigation.js"></script>
   </body>
 </html>

@@ -126,7 +126,6 @@ const state = {
   draggedItems: [],
   externalDraggedItems: [],
   externalDragStarted: false,
-  externalDragCancelled: false,
   moveInProgress: false,
   pendingDelete: null,
   confirmBeforeDelete: storedConfirmDelete === null ? true : storedConfirmDelete === 'true',
@@ -139,12 +138,8 @@ const state = {
   previewVolume: 1,
   previewDuration: getStoredPreviewDuration(),
   previewHighQuality: localStorage.getItem('lumina:preview-quality') === 'true',
-  previewQualityVersion: 0,
   lastPreviewMediaPath: null,
   deletingPaths: new Set(),
-  preparedPaths: new Set(),
-  warmedPaths: new Set(),
-  preparingPaths: new Set(),
   loopVideoPaths: new Set(),
   virtual: { columns: 1, cardWidth: 230, rowHeight: 240, start: -1, end: -1 },
   tileSize: Math.min(800, Math.max(140, storedTileSize)),
@@ -183,7 +178,7 @@ function getStoredFavorites() {
     const stored = JSON.parse(localStorage.getItem('lumina:favorites') || '[]');
     if (!Array.isArray(stored)) return [];
     return stored.filter((item) => item && typeof item.path === 'string'
-      && typeof item.name === 'string' && typeof item.kind === 'string');
+      && typeof item.name === 'string' && typeof item.kind === 'string').map(window.lumina.entry);
   } catch {
     return [];
   }
@@ -209,7 +204,7 @@ function toggleFavorite(item) {
     state.favoriteItems = state.favoriteItems.filter((entry) => favoriteKey(entry.path) !== key);
     showToast(`«${item.name}» удалён из избранного`);
   } else {
-    state.favoriteItems = [{ ...item }, ...state.favoriteItems];
+    state.favoriteItems = [item, ...state.favoriteItems];
     showToast(`«${item.name}» добавлен в избранное`);
   }
   persistFavorites();
@@ -500,7 +495,7 @@ function replacePathPrefix(candidatePath, oldPath, newPath) {
 
 const whiteboard = new Whiteboard(document.querySelector('#right-panel'), {
   error: (error) => showToast(`Board: ${formatError(error)}`, 'error'),
-  showPanel: () => { togglePanel('right', true); updatePreviewShortcut(); },
+  showPanel: () => { togglePanel('right', true); },
   closed: () => {
     if (state.selected && !isBoardFile(state.selected)) {
       if (state.previewHistoryEnabled) renderPreviewHistory(); else void renderPreview(state.selected);
@@ -511,7 +506,6 @@ const whiteboard = new Whiteboard(document.querySelector('#right-panel'), {
   autosaveEnabled: () => state.boardAutosave,
   hideFileMenu: hideFileContextMenu,
   draggedPaths: () => (state.draggedItems.length ? state.draggedItems : state.draggedItem ? [state.draggedItem] : []).map((item) => item.path),
-  cancelExternalDrag: cancelReturnedExternalDrag,
   resetDrag: resetFileDragState
 });
 
@@ -523,18 +517,10 @@ function isTextFile(item) {
   return item?.kind === 'file' && /\.(txt|md)$/i.test(item.name || '');
 }
 
-function isExternalFileDrag(event) {
-  return !state.draggedItem && Array.from(event.dataTransfer?.types || []).includes('Files');
-}
-
 function clearExternalDropTargets() {
   dom.galleryScroll.classList.remove('external-drop-target');
   dom.tree.classList.remove('external-drop-target');
   document.querySelectorAll('.tree-row.external-drop-target').forEach((row) => row.classList.remove('external-drop-target'));
-}
-
-function droppedFilePaths(fileList) {
-  return Array.from(fileList || [], (file) => window.lumina.getDroppedFilePath(file)).filter(Boolean);
 }
 
 function setGalleryView(view) {
@@ -560,15 +546,12 @@ async function openFolder() {
       state.selectionAnchorPath = null;
       state.media = [];
       state.allMedia = [];
-      state.preparedPaths = new Set();
-      state.warmedPaths = new Set();
       renderEmptyPreview();
     } else {
       state.root = rootForPath(state.currentDirectory) || roots[0];
     }
     updateRootTitle();
-    await renderTree();
-    await loadMedia({ prepareRoots: true });
+    await Promise.all([loadMedia(), renderTree()]);
     if (!firstOpen && addedRoots.length) {
       showToast(addedRoots.length === 1
         ? `Папка «${addedRoots[0].name}» добавлена`
@@ -581,25 +564,21 @@ async function openFolder() {
 
 function persistSession() {
   if (!state.sessionReady) return;
-  window.lumina.saveSession({
+  return window.lumina.saveSession({
     restoreEnabled: state.restoreSession,
     currentDirectory: state.currentDirectory,
-    expandedPaths: [...expandedTreePaths()],
+    expandedPaths: [...dom.tree.querySelectorAll('.tree-children:not(.hidden)')].map(el => el.parentElement.dataset.path),
     recursive: state.recursive
   });
 }
 
 function expandedTreePaths() {
-  return new Set([...dom.tree.querySelectorAll('.tree-node')]
-    .filter((node) => {
-      const children = node.querySelector(':scope > .tree-children');
-      return children && !children.classList.contains('hidden');
-    })
-    .map((node) => normalizeComparablePath(node.dataset.path)));
+  return new Set([...dom.tree.querySelectorAll('.tree-children:not(.hidden)')]
+    .map(el => normalizeComparablePath(el.parentElement.dataset.path)));
 }
 
 async function restoreExpandedTreeNodes(container, paths) {
-  const nodes = [...container.querySelectorAll(':scope > .tree-node')];
+  const nodes = [...container.querySelectorAll(':scope > .tree-node:has(> .tree-children)')];
   for (const node of nodes) {
     if (!paths.has(normalizeComparablePath(node.dataset.path))) continue;
     const row = node.querySelector(':scope > .tree-row');
@@ -619,6 +598,7 @@ async function renderTree(restoredPaths = null) {
   const pathsToRestore = restoredPaths ?? (hadTree
     ? expandedTreePaths()
     : new Set(state.roots.map((root) => normalizeComparablePath(root.path))));
+  treeLists.clear();
   dom.tree.replaceChildren();
   const fragment = document.createDocumentFragment();
   const favorites = createFavoritesSection();
@@ -664,6 +644,7 @@ function createFavoriteRow(entry) {
   row.className = 'tree-row favorite-row';
   row.dataset.rowPath = entry.path;
   row.dataset.kind = entry.kind;
+  row.classList.toggle('selected', state.selectedPaths.has(entry.path) || (!state.selectedPaths.size && state.currentDirectory === entry.path));
   row.title = entry.path;
   const icon = document.createElement('span');
   icon.className = 'tree-icon';
@@ -700,6 +681,7 @@ function createTreeNode(entry, depth, expanded = false) {
   row.style.setProperty('--depth', depth);
   row.dataset.rowPath = entry.path;
   row.dataset.kind = entry.kind;
+  row.classList.toggle('selected', state.selectedPaths.has(entry.path) || (!state.selectedPaths.size && state.currentDirectory === entry.path));
   row.classList.toggle('text-file-row', isTextFile(entry));
   row.title = entry.path;
   bindEntryDrag(row, entry);
@@ -743,42 +725,7 @@ function createTreeNode(entry, depth, expanded = false) {
       await expandTreeNode(entry, chevron, children, depth + 1);
     });
     row.addEventListener('click', () => selectDirectory(entry.path));
-    const clearDragExpand = () => {
-      clearTimeout(row.dragExpandTimer);
-      row.dragExpandTimer = null;
-    };
-    row.addEventListener('dragenter', (event) => {
-      if ((!state.draggedItem && !isExternalFileDrag(event)) || state.moveInProgress) return;
-      event.preventDefault();
-      row.classList.add(state.draggedItem ? 'drop-target' : 'external-drop-target');
-      clearDragExpand();
-    });
-    row.addEventListener('dragover', (event) => {
-      if ((!state.draggedItem && !isExternalFileDrag(event)) || state.moveInProgress) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      row.classList.add(state.draggedItem ? 'drop-target' : 'external-drop-target');
-    });
-    row.addEventListener('dragleave', (event) => {
-      if (row.contains(event.relatedTarget)) return;
-      clearDragExpand();
-      row.classList.remove('drop-target', 'external-drop-target');
-    });
-    row.addEventListener('drop', (event) => {
-      const externalPaths = isExternalFileDrag(event) ? droppedFilePaths(event.dataTransfer.files) : [];
-      if ((!state.draggedItem && !externalPaths.length) || state.moveInProgress) return;
-      event.preventDefault();
-      event.stopPropagation();
-      clearDragExpand();
-      if (state.draggedItem) {
-        const items = state.draggedItems.length ? [...state.draggedItems] : [state.draggedItem];
-        resetFileDragState();
-        void moveItemsToDirectory(items, entry.path);
-      } else {
-        clearExternalDropTargets();
-        void importExternalFilesToDirectory(externalPaths, entry.path);
-      }
-    });
+    bindSimpleDirectoryDrop(row, entry.path);
   } else {
     row.addEventListener('click', () => selectMedia(entry));
   }
@@ -792,10 +739,12 @@ function selectedMediaItems() {
 
 function bindEntryDrag(element, entry) {
   const isRoot = isLibraryRootPath(entry.path);
-  element.draggable = !isRoot;
+  element.draggable = false;
   if (isRoot) return;
+  element.classList.add('can-drag');
+  bindPointerDrag(element);
   element.addEventListener('dragstart', (event) => {
-    if (event.target.closest('button') || state.moveInProgress) {
+    if (event.isTrusted || event.target.closest('button') || state.moveInProgress) {
       event.preventDefault();
       return;
     }
@@ -813,32 +762,22 @@ function bindEntryDrag(element, entry) {
 }
 
 function bindSimpleDirectoryDrop(row, destinationPath) {
-  row.addEventListener('dragenter', (event) => {
-    if ((!state.draggedItem && !isExternalFileDrag(event)) || state.moveInProgress) return;
-    event.preventDefault();
-    row.classList.add(state.draggedItem ? 'drop-target' : 'external-drop-target');
-  });
   row.addEventListener('dragover', (event) => {
-    if ((!state.draggedItem && !isExternalFileDrag(event)) || state.moveInProgress) return;
+    if (!state.draggedItem || state.moveInProgress) return;
     event.preventDefault();
+    row.classList.add('drop-target');
     event.dataTransfer.dropEffect = 'move';
   });
   row.addEventListener('dragleave', (event) => {
-    if (!row.contains(event.relatedTarget)) row.classList.remove('drop-target', 'external-drop-target');
+    if (!row.contains(event.relatedTarget)) row.classList.remove('drop-target');
   });
   row.addEventListener('drop', (event) => {
-    const externalPaths = isExternalFileDrag(event) ? droppedFilePaths(event.dataTransfer.files) : [];
-    if ((!state.draggedItem && !externalPaths.length) || state.moveInProgress) return;
+    if (!state.draggedItem || state.moveInProgress) return;
     event.preventDefault();
     event.stopPropagation();
-    if (state.draggedItem) {
-      const items = state.draggedItems.length ? [...state.draggedItems] : [state.draggedItem];
-      resetFileDragState();
-      void moveItemsToDirectory(items, destinationPath);
-    } else {
-      clearExternalDropTargets();
-      void importExternalFilesToDirectory(externalPaths, destinationPath);
-    }
+    const items = state.draggedItems.length ? [...state.draggedItems] : [state.draggedItem];
+    resetFileDragState();
+    void moveItemsToDirectory(items, destinationPath);
   });
 }
 
@@ -854,7 +793,7 @@ async function expandTreeNode(entry, chevron, container, childDepth) {
 
   try {
     const entries = await window.lumina.getChildren(entry.path);
-    container.replaceChildren(...entries.map((child) => createTreeNode(child, childDepth)));
+    populateTree(container, entries, childDepth);
     container.dataset.loaded = 'true';
   } catch (error) {
     loading.textContent = 'Нет доступа';
@@ -867,8 +806,6 @@ function resetFileDragState() {
   state.draggedItems = [];
   document.body.classList.remove('file-dragging');
   document.querySelectorAll('.tree-row.drop-target').forEach((row) => {
-    clearTimeout(row.dragExpandTimer);
-    row.dragExpandTimer = null;
     row.classList.remove('drop-target');
   });
   document.querySelectorAll('.media-card.dragging').forEach((card) => card.classList.remove('dragging'));
@@ -904,25 +841,6 @@ async function importExternalFilesToDirectory(sourcePaths, destinationPath) {
   }
 }
 
-async function refreshTreeAfterMove(sourcePath, destinationPath) {
-  const sourceNode = [...dom.tree.querySelectorAll('.tree-node')]
-    .find((node) => normalizeComparablePath(node.dataset.path) === normalizeComparablePath(sourcePath));
-  sourceNode?.remove();
-
-  const destinationNode = [...dom.tree.querySelectorAll('.tree-node')]
-    .find((node) => normalizeComparablePath(node.dataset.path) === normalizeComparablePath(destinationPath));
-  if (!destinationNode) return;
-  const children = destinationNode.querySelector(':scope > .tree-children');
-  if (!children || children.dataset.loaded !== 'true') return;
-  const row = destinationNode.querySelector(':scope > .tree-row');
-  const chevron = row?.querySelector('.tree-chevron');
-  if (!row || !chevron) return;
-  const depth = Number(row.style.getPropertyValue('--depth')) || 0;
-  delete children.dataset.loaded;
-  children.replaceChildren();
-  await expandTreeNode({ path: destinationPath, kind: 'directory' }, chevron, children, depth + 1);
-}
-
 async function refreshTreeDirectory(directoryPath) {
   const directoryNode = [...dom.tree.querySelectorAll('.tree-node')]
     .find((node) => normalizeComparablePath(node.dataset.path) === normalizeComparablePath(directoryPath));
@@ -938,19 +856,8 @@ async function refreshTreeDirectory(directoryPath) {
   updateSelectionClasses();
 }
 
-function itemWithPath(item, nextPath) {
-  const kind = item.kind;
-  return {
-    ...item,
-    name: fileName(nextPath),
-    path: nextPath,
-    directory: parentPath(nextPath),
-    url: kind === 'directory' ? null : `lumina-media://asset/?path=${encodeURIComponent(nextPath)}`,
-    thumbnailUrl: kind === 'image' || kind === 'video' || kind === 'audio'
-      ? `lumina-media://thumb/?path=${encodeURIComponent(nextPath)}`
-      : null,
-    previewUrl: kind === 'video' ? `lumina-media://preview/?path=${encodeURIComponent(nextPath)}` : null
-  };
+function itemWithPath(item, path) {
+  return window.lumina.entry({ ...item, name: fileName(path), path, directory: parentPath(path) });
 }
 
 async function remapTrackedItems(oldPath, newPath, exactItem) {
@@ -989,8 +896,6 @@ async function moveItemsToDirectory(items, destinationPath) {
     const movedByOldPath = new Map();
     for (const { item, next } of moved) {
       movedByOldPath.set(item.path, next);
-      state.preparedPaths.delete(item.path);
-      state.warmedPaths.delete(item.path);
       await remapTrackedItems(item.path, next.path, next);
       if (item.kind === 'directory' && isPathWithinDirectory(state.currentDirectory, item.path)) {
         state.currentDirectory = replacePathPrefix(state.currentDirectory, item.path, next.path);
@@ -1057,36 +962,23 @@ async function loadMedia(options = {}) {
     dom.loadingProgressText.textContent = 'Подготовка списка файлов';
   }
   renderBreadcrumbs();
-  dom.mediaSummary.textContent = state.recursive ? 'Поиск в папке и подпапках…' : 'Поиск в текущей папке…';
+  if (!options.quiet) dom.mediaSummary.textContent = state.recursive ? 'Поиск в папке и подпапках…' : 'Поиск в текущей папке…';
 
   try {
     const media = await window.lumina.getMedia(state.currentDirectory, state.recursive);
     if (requestId !== state.requestId) return;
     if (options.quiet && mediaListsEqual(media, state.allMedia)) return;
 
-    let libraryMedia = media;
-    let itemsToPrepare = media.filter((item) => !state.preparedPaths.has(item.path));
-    if (options.prepareRoots && state.roots.length) {
-      dom.loadingLabel.textContent = state.roots.length > 1 ? 'Сканируем все открытые папки…' : 'Сканируем всю медиатеку…';
-      const rootMedia = await Promise.all(state.roots.map((root) => window.lumina.getMedia(root.path, true)));
-      if (requestId !== state.requestId) return;
-      libraryMedia = [...new Map(rootMedia.flat().map((item) => [normalizeComparablePath(item.path), item])).values()];
-      itemsToPrepare = libraryMedia.filter((item) => !state.preparedPaths.has(item.path));
-    }
-
     state.allMedia = media;
-    const availablePaths = new Set(media.map((item) => item.path));
+    const availablePaths = state.selectedPaths.size ? new Set(media.map((item) => item.path)) : null;
     state.selectedPaths = new Set([...state.selectedPaths].filter((itemPath) => availablePaths.has(itemPath)));
     if (state.selected && !media.some((item) => item.path === state.selected.path)) {
       removeFromPreviewHistory(state.selected.path);
       state.selected = null;
       renderEmptyPreview();
     }
-    applyMediaFilters({ resetScroll: false });
+    applyMediaFilters({ resetScroll: false, preserveCards: options.quiet });
 
-    const backgroundItems = itemsToPrepare.filter((item) => !state.preparingPaths.has(item.path));
-    for (const item of backgroundItems) state.preparingPaths.add(item.path);
-    if (backgroundItems.length) void prepareMediaInBackground(backgroundItems, requestId);
   } catch (error) {
     if (requestId !== state.requestId) return;
     state.media = [];
@@ -1097,34 +989,9 @@ async function loadMedia(options = {}) {
   }
 }
 
-async function prepareMediaInBackground(items, requestId) {
-  const qualityVersion = state.previewQualityVersion;
-  try {
-    await window.lumina.prepareMedia(
-      items.map((item) => ({ path: item.path, kind: item.kind })),
-      requestId,
-      state.previewDuration,
-      state.previewHighQuality ? 'high' : 'standard'
-    );
-    if (qualityVersion !== state.previewQualityVersion) return;
-    for (const item of items) state.preparedPaths.add(item.path);
-    const itemsToWarm = items.filter((item) => !state.warmedPaths.has(item.path));
-    await warmMediaCache(itemsToWarm, requestId, true);
-    if (requestId === state.requestId && qualityVersion === state.previewQualityVersion) {
-      for (const item of itemsToWarm) state.warmedPaths.add(item.path);
-    }
-  } catch {
-    // Cards still load lazily when optional background preparation fails.
-  } finally {
-    if (qualityVersion === state.previewQualityVersion) {
-      for (const item of items) state.preparingPaths.delete(item.path);
-    }
-  }
-}
-
 function mediaListsEqual(left, right) {
   return left.length === right.length && left.every((item, index) => (
-    item.path === right[index]?.path && item.kind === right[index]?.kind
+    item.path === right[index]?.path && item.kind === right[index]?.kind && item.version === right[index]?.version
   ));
 }
 
@@ -1134,37 +1001,6 @@ function isAnimatedImage(item) {
 
 function isAutoplayMedia(item) {
   return item?.kind === 'video' || isAnimatedImage(item);
-}
-
-async function warmMediaCache(items, requestId, quiet) {
-  const resources = items.flatMap((item) => (
-    item.kind === 'video'
-      ? [thumbnailUrlFor(item), previewUrlFor(item)]
-      : isAnimatedImage(item) ? [thumbnailUrlFor(item), item.url] : [thumbnailUrlFor(item)]
-  )).filter(Boolean);
-  let nextIndex = 0;
-  let completed = 0;
-  if (!quiet) {
-    dom.loadingLabel.textContent = 'Загружаем быстрый кэш…';
-    dom.loadingProgressBar.style.width = '0%';
-    dom.loadingProgressText.textContent = `0 / ${resources.length} ресурсов`;
-  }
-  const worker = async () => {
-    while (nextIndex < resources.length && requestId === state.requestId) {
-      const resource = resources[nextIndex++];
-      try {
-        const response = await fetch(resource, { signal: AbortSignal.timeout(15000) });
-        if (response.ok) await response.arrayBuffer();
-      } catch {}
-      completed += 1;
-      if (!quiet && requestId === state.requestId) {
-        const percent = resources.length ? Math.round((completed / resources.length) * 100) : 100;
-        dom.loadingProgressBar.style.width = `${percent}%`;
-        dom.loadingProgressText.textContent = `${completed} / ${resources.length} ресурсов`;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(12, resources.length) }, () => worker()));
 }
 
 function renderBreadcrumbs() {
@@ -1200,12 +1036,11 @@ function renderBreadcrumbs() {
   });
 }
 
-function renderGallery() {
-  clearVirtualCards();
-  const videoCount = state.media.filter((item) => item.kind === 'video').length;
-  const imageCount = state.media.filter((item) => item.kind === 'image').length;
-  const audioCount = state.media.filter((item) => item.kind === 'audio').length;
-  const fileCount = state.media.filter((item) => item.kind === 'file').length;
+function renderGallery(preserveCards = false) {
+  if (!preserveCards || !state.media.length) clearVirtualCards();
+  const counts = {video:0,image:0,audio:0,file:0};
+  for (const item of state.media) counts[item.kind]++;
+  const {video:videoCount,image:imageCount,audio:audioCount,file:fileCount} = counts;
   dom.playAll.disabled = !state.media.some(isAutoplayMedia);
   const filteredSuffix = state.media.length !== state.allMedia.length ? ` из ${state.allMedia.length}` : '';
   dom.mediaSummary.textContent = `${pluralFiles(state.media.length)}${filteredSuffix} · ${imageCount} фото · ${videoCount} видео · ${audioCount} аудио · прочие: ${fileCount}${state.recursive ? ' · включая подпапки' : ''}`;
@@ -1239,7 +1074,7 @@ function applyMediaFilters(options = {}) {
   state.media = state.allMedia.filter((item) => state.mediaFilters.has(item.kind));
   if (options.resetScroll !== false) dom.galleryScroll.scrollTop = 0;
   syncMediaFilters();
-  renderGallery();
+  renderGallery(options.preserveCards);
 }
 
 function toggleMediaFilter(kind) {
@@ -1323,7 +1158,7 @@ function renderVirtualWindow(force = false) {
   for (const [index, card] of virtualCards) {
     const item = state.media[index];
     const wrongMode = card.dataset.autoplayMode !== String(state.autoplay);
-    if (index < start || index >= end || !item || card.dataset.path !== item.path || wrongMode) {
+    if (index < start || index >= end || !item || card.dataset.path !== item.path || card.fileVersion !== item.version || wrongMode) {
       disposeCard(card);
       virtualCards.delete(index);
     }
@@ -1339,6 +1174,7 @@ function renderVirtualWindow(force = false) {
     }
     const row = Math.floor(index / columns);
     const column = index % columns;
+    card.classList.toggle('selected', state.selectedPaths.has(card.dataset.path));
     card.dataset.index = String(index);
     card.style.width = `${cardWidth}px`;
     card.style.left = `${column * (cardWidth + GRID_GAP)}px`;
@@ -1363,10 +1199,10 @@ function createMediaCard(item) {
   const card = document.createElement('article');
   card.className = 'media-card loading-media';
   card.dataset.path = item.path;
+  card.fileVersion = item.version;
   card.dataset.autoplayMode = String(state.autoplay);
   if (state.selectedPaths.has(item.path)) card.classList.add('selected');
   card.tabIndex = 0;
-  card.draggable = true;
   card.title = item.path;
   const textFile = isTextFile(item);
   if (textFile) card.classList.add('text-file-card');
@@ -1545,7 +1381,7 @@ function selectMediaWithModifiers(item, event) {
   state.selectionAnchorPath = item.path;
   if (state.selectedPaths.has(item.path)) {
     state.selectedPaths.delete(item.path);
-    const nextItem = [...state.media].reverse().find((entry) => state.selectedPaths.has(entry.path)) || null;
+    const nextItem = state.media.findLast((entry) => state.selectedPaths.has(entry.path)) || null;
     state.selected = nextItem;
     updateSelectionClasses();
     if (nextItem) setActiveMedia(nextItem, {}, false);
@@ -1638,10 +1474,6 @@ function previewShortcutAvailable() {
   const modalOpen = [dom.deleteModal, dom.nameModal, dom.settingsModal]
     .some((modal) => !modal.classList.contains('hidden'));
   return !isEditing && !modalOpen && Boolean(previewPlaybackTarget());
-}
-
-function updatePreviewShortcut() {
-  window.lumina.setPreviewShortcutEnabled(previewShortcutAvailable());
 }
 
 function createHistoryPreviewItem(item, index, options = {}) {
@@ -1894,9 +1726,10 @@ async function renderPreview(item, options = {}) {
       textEditor.discardText.disabled = true;
       textEditor.editorStatus.textContent = 'Сохранение…';
       try {
-        const result = await window.lumina.writeTextFile(item.path, textEditor.editor.value);
+        const savedText = textEditor.editor.value;
+        const result = await window.lumina.writeTextFile(item.path, savedText);
         if (!textEditor.editor.isConnected || state.selected?.path !== item.path) return;
-        textEditor.originalText = textEditor.editor.value;
+        textEditor.originalText = savedText;
         size.value.textContent = formatBytes(result.size);
         modified.value.textContent = formatDate(result.modifiedAt);
         setEditorState();
@@ -1908,7 +1741,7 @@ async function renderPreview(item, options = {}) {
     };
     textEditor.editor.addEventListener('input', setEditorState);
     textEditor.editor.addEventListener('keydown', (event) => {
-      if (event.ctrlKey && event.key.toLowerCase() === 's') {
+      if (event.ctrlKey && (event.code === 'KeyS' || event.key.toLowerCase() === 's')) {
         event.preventDefault();
         void saveEditor();
       }
@@ -2110,12 +1943,9 @@ async function submitNameAction(event) {
     state.selectionAnchorPath = state.selectionAnchorPath && isPathWithinDirectory(state.selectionAnchorPath, oldPath)
       ? replacePathPrefix(state.selectionAnchorPath, oldPath, result.path)
       : state.selectionAnchorPath;
-    await remapTrackedItems(oldPath, result.path, {
-      ...itemWithPath(action.item, result.path),
-      name: result.name,
-    });
-    state.preparedPaths = new Set();
-    state.warmedPaths = new Set();
+    await remapTrackedItems(oldPath, result.path, window.lumina.entry({
+      ...itemWithPath(action.item, result.path), ...result
+    }));
     await refreshTreeDirectory(parentPath(oldPath));
     await loadMedia();
     const nextSelected = state.allMedia.find((entry) => entry.path === nextSelectedPath);
@@ -2192,8 +2022,6 @@ async function applyRootsAfterRemoval(nextRoots, removedPath, removeFavorites) {
   state.roots = nextRoots;
   state.previewHistory = state.previewHistory.filter((entry) => !isPathWithinDirectory(entry.path, removedPath));
   if (removeFavorites) removeFavoritesWithin(removedPath);
-  state.preparedPaths = new Set([...state.preparedPaths].filter((itemPath) => !isPathWithinDirectory(itemPath, removedPath)));
-  state.warmedPaths = new Set([...state.warmedPaths].filter((itemPath) => !isPathWithinDirectory(itemPath, removedPath)));
   const currentRemoved = state.currentDirectory && isPathWithinDirectory(state.currentDirectory, removedPath);
   if (currentRemoved || !state.roots.length) {
     state.selected = null;
@@ -2214,6 +2042,9 @@ async function applyRootsAfterRemoval(nextRoots, removedPath, removeFavorites) {
   updateRootTitle();
   persistSession();
   if (!state.roots.length) {
+    state.requestId++;
+    treeLists.clear();
+    clearVirtualCards();
     dom.tree.innerHTML = `<div class="panel-placeholder compact"><div class="placeholder-icon">${ICONS.folder}</div><p>Добавьте одну или несколько папок, чтобы увидеть их структуру</p></div>`;
     setGalleryView('welcome');
     dom.mediaSummary.textContent = 'Выберите папку для начала';
@@ -2222,8 +2053,7 @@ async function applyRootsAfterRemoval(nextRoots, removedPath, removeFavorites) {
     updateCustomScrollbars();
     return;
   }
-  await renderTree();
-  await loadMedia({ quiet: false });
+  await Promise.all([loadMedia(), renderTree()]);
 }
 
 async function detachRoot(item) {
@@ -2272,8 +2102,6 @@ async function deleteItems(items, fromModal = false) {
       }
       if (fromModal) closeDeleteModal();
       for (const item of deleted) {
-        state.preparedPaths.delete(item.path);
-        state.warmedPaths.delete(item.path);
         removeFromPreviewHistory(item.path);
         removeFavoritesWithin(item.path);
         state.selectedPaths = new Set([...state.selectedPaths].filter((itemPath) => !isPathWithinDirectory(itemPath, item.path)));
@@ -2422,12 +2250,8 @@ dom.recursive.addEventListener('change', async () => {
 dom.previewQuality.addEventListener('change', async () => {
   state.previewHighQuality = dom.previewQuality.checked;
   localStorage.setItem('lumina:preview-quality', String(state.previewHighQuality));
-  state.previewQualityVersion += 1;
-  state.preparedPaths.clear();
-  state.warmedPaths.clear();
-  state.preparingPaths.clear();
   applyPreviewDuration();
-  if (state.currentDirectory) await loadMedia();
+  if (state.currentDirectory) renderGallery();
 });
 dom.playAll.addEventListener('click', () => setAutoplay(!state.autoplay));
 dom.zoom.addEventListener('input', () => {
@@ -2462,6 +2286,7 @@ dom.previewDurationSelect.addEventListener('change', () => {
   state.previewDuration = PREVIEW_DURATION_OPTIONS.includes(nextDuration) ? nextDuration : DEFAULT_PREVIEW_DURATION;
   localStorage.setItem('lumina:preview-duration', String(state.previewDuration));
   applyPreviewDuration();
+  if (state.currentDirectory) renderGallery();
 });
 dom.previewSoundToggle.addEventListener('change', () => {
   state.previewSoundEnabled = dom.previewSoundToggle.checked;
@@ -2620,8 +2445,8 @@ async function loadInitialRoots() {
     state.recursive = Boolean(session.recursive);
     dom.recursive.checked = state.recursive;
     updateRootTitle();
-    await renderTree(session.expandedPaths ? new Set(session.expandedPaths.map(normalizeComparablePath)) : null);
-    await loadMedia({ prepareRoots: true });
+    const expanded = session.restoreEnabled ? new Set(session.expandedPaths.map(normalizeComparablePath)) : null;
+    await Promise.all([loadMedia(), renderTree(expanded)]);
   } catch (error) {
     showToast(`Не удалось открыть начальные папки: ${formatError(error)}`, 'error');
   } finally {
@@ -2630,15 +2455,23 @@ async function loadInitialRoots() {
   }
 }
 
-void loadInitialRoots();
+const treeLists = new Map();
+document.addEventListener('DOMContentLoaded', loadInitialRoots, {once:true});
 
 let sessionSaveTimer;
-const sessionTreeObserver = new MutationObserver(() => {
+const sessionTreeObserver = new MutationObserver(records => {
+  if (!records.some(r => r.target.classList?.contains('tree-children') && r.type === 'attributes')) return;
   clearTimeout(sessionSaveTimer);
   sessionSaveTimer = setTimeout(persistSession, 150);
 });
 sessionTreeObserver.observe(dom.tree, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
-window.addEventListener('beforeunload', persistSession);
+window.closeLumina = async () => {
+  try {
+    if (whiteboard.current && !await whiteboard.requestLeave()) return;
+    await persistSession();
+    await window.lumina.exit();
+  } catch (e) { showToast(formatError(e), 'error'); }
+};
 
 let galleryScrollFrame;
 dom.galleryScroll.addEventListener('scroll', () => {
@@ -2654,21 +2487,16 @@ const galleryResizeObserver = new ResizeObserver(() => {
 });
 galleryResizeObserver.observe(dom.galleryScroll);
 
-// Native media controls live in Chromium's shadow DOM. Route Space through
-// Electron so their focused buttons never receive the playback shortcut.
-window.lumina.onPreviewPlaybackToggle(() => {
-  if (!previewShortcutAvailable()) return;
-  togglePreviewPlayback(previewPlaybackTarget());
-});
-document.addEventListener('focusin', updatePreviewShortcut);
-document.addEventListener('focusout', () => queueMicrotask(updatePreviewShortcut));
-document.addEventListener('fullscreenchange', updatePreviewShortcut);
-const previewShortcutObserver = new MutationObserver(updatePreviewShortcut);
-previewShortcutObserver.observe(dom.preview, { childList: true, subtree: true });
-for (const modal of [dom.deleteModal, dom.nameModal, dom.settingsModal]) {
-  previewShortcutObserver.observe(modal, { attributes: true, attributeFilter: ['class'] });
+// Capture Space before a focused native media-control button consumes it.
+for (const type of ['keydown', 'keyup']) {
+  window.addEventListener(type, event => {
+    if (event.code !== 'Space' || event.ctrlKey || event.altKey || event.metaKey ||
+        event.isComposing || !previewShortcutAvailable()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (type === 'keydown' && !event.repeat) togglePreviewPlayback(previewPlaybackTarget());
+  }, true);
 }
-updatePreviewShortcut();
 
 window.addEventListener('keydown', (event) => {
   const tag = event.target.tagName;
@@ -2698,13 +2526,13 @@ window.addEventListener('keydown', (event) => {
   if (isEditing || !dom.deleteModal.classList.contains('hidden') || !dom.nameModal.classList.contains('hidden') || !dom.settingsModal.classList.contains('hidden')) return;
   if (whiteboard.element.contains(event.target) || whiteboard.menu.contains(event.target)) return;
   if (tag === 'AUDIO' || tag === 'VIDEO') return;
-  if (event.ctrlKey && event.key.toLowerCase() === 'c' && state.selected) {
+  if (event.ctrlKey && (event.code === 'KeyC' || event.key.toLowerCase() === 'c') && state.selected) {
     event.preventDefault(); void copyItems(state.selected); return;
   }
-  if (event.ctrlKey && event.key.toLowerCase() === 'v' && state.currentDirectory) {
+  if (event.ctrlKey && (event.code === 'KeyV' || event.key.toLowerCase() === 'v') && state.currentDirectory) {
     event.preventDefault(); void pasteItems(state.currentDirectory); return;
   }
-  if (event.ctrlKey && event.key.toLowerCase() === 'o') {
+  if (event.ctrlKey && (event.code === 'KeyO' || event.key.toLowerCase() === 'o')) {
     event.preventDefault();
     openFolder();
   } else if (event.key === 'Delete' && state.selected) {
@@ -2720,19 +2548,13 @@ window.addEventListener('keydown', (event) => {
 }, true);
 
 let filesystemRefreshTimer;
-window.lumina.onFilesystemChanged(() => {
+window.lumina.onFilesystemChanged(root => {
+  if (!state.currentDirectory || !isPathWithinDirectory(state.currentDirectory,root)) return;
   clearTimeout(filesystemRefreshTimer);
   filesystemRefreshTimer = setTimeout(async () => {
     if (!state.roots.length) return;
     await loadMedia({ quiet: true });
-  }, 1200);
-});
-
-window.lumina.onPrepareProgress((progress) => {
-  if (progress.requestId !== state.requestId || dom.loadingState.classList.contains('hidden')) return;
-  const percent = progress.total ? Math.round((progress.completed / progress.total) * 100) : 100;
-  dom.loadingProgressBar.style.width = `${percent}%`;
-  dom.loadingProgressText.textContent = `${progress.completed} / ${progress.total} файлов${progress.errors ? ` · ошибок: ${progress.errors}` : ''}`;
+  }, 350);
 });
 
 window.lumina.onExternalDragEnded(async (result) => {
@@ -2740,7 +2562,6 @@ window.lumina.onExternalDragEnded(async (result) => {
   const draggedItems = [...state.externalDraggedItems];
   state.externalDraggedItems = [];
   state.externalDragStarted = false;
-  state.externalDragCancelled = false;
   resetFileDragState();
   const removed = [];
   const errors = [];
@@ -2750,8 +2571,6 @@ window.lumina.onExternalDragEnded(async (result) => {
     if (itemResult.error) errors.push(itemResult.error);
     if (!item || itemResult.sourceExists) continue;
     removed.push(item);
-    state.preparedPaths.delete(item.path);
-    state.warmedPaths.delete(item.path);
     state.allMedia = state.allMedia.filter((entry) => !isPathWithinDirectory(entry.path, item.path));
     removeFromPreviewHistory(item.path);
     removeFavoritesWithin(item.path);
@@ -2771,129 +2590,15 @@ window.lumina.onExternalDragEnded(async (result) => {
   if (errors.length) {
     showToast(`Не удалось полностью завершить перенос (${errors.length}): ${errors[0]}`, 'error');
   } else if (!result?.cancelled && !removed.length && results.length) {
-    if (window.lumina.platform === 'win32') {
-      showToast('Исходники оставлены: системное перетаскивание завершилось слишком быстро', 'error');
-    } else {
-      showToast('Файлы переданы файловому менеджеру');
-    }
+    showToast('Файлы переданы файловому менеджеру');
   }
 });
-
-function cancelReturnedExternalDrag() {
-  if (!state.externalDragStarted || state.externalDragCancelled) return;
-  state.externalDragCancelled = true;
-  window.lumina.cancelExternalDrag();
-  clearExternalDropTargets();
-}
 
 function beginExternalDragAtWindowEdge() {
   if (!state.draggedItem || state.externalDragStarted || state.moveInProgress) return;
   const items = state.draggedItems.length ? [...state.draggedItems] : [state.draggedItem];
   state.externalDragStarted = true;
-  state.externalDragCancelled = false;
   state.externalDraggedItems = items;
   window.lumina.startExternalDrag(items.map((item) => item.path));
 }
 
-window.addEventListener('dragover', (event) => {
-  if (state.externalDragStarted) {
-    const returnInset = 8;
-    const returnedInside = event.clientX > returnInset
-      && event.clientY > returnInset
-      && event.clientX < window.innerWidth - returnInset
-      && event.clientY < window.innerHeight - returnInset;
-    if (returnedInside) cancelReturnedExternalDrag();
-    return;
-  }
-  if (!state.draggedItem) return;
-  const edge = 3;
-  const atWindowEdge = event.clientX <= edge
-    || event.clientY <= edge
-    || event.clientX >= window.innerWidth - edge
-    || event.clientY >= window.innerHeight - edge;
-  if (atWindowEdge) beginExternalDragAtWindowEdge();
-}, true);
-
-window.addEventListener('dragleave', (event) => {
-  if (!state.draggedItem || state.externalDragStarted || event.relatedTarget) return;
-  beginExternalDragAtWindowEdge();
-}, true);
-
-dom.galleryScroll.addEventListener('dragenter', (event) => {
-  if (state.externalDragStarted) {
-    cancelReturnedExternalDrag();
-    event.preventDefault();
-    return;
-  }
-  if (!isExternalFileDrag(event) || state.moveInProgress || !state.currentDirectory) return;
-  event.preventDefault();
-  dom.galleryScroll.classList.add('external-drop-target');
-});
-
-dom.galleryScroll.addEventListener('dragover', (event) => {
-  if (state.externalDragStarted) {
-    cancelReturnedExternalDrag();
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'none';
-    return;
-  }
-  if (!isExternalFileDrag(event) || state.moveInProgress || !state.currentDirectory) return;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = 'move';
-  dom.galleryScroll.classList.add('external-drop-target');
-});
-
-dom.galleryScroll.addEventListener('dragleave', (event) => {
-  if (!dom.galleryScroll.contains(event.relatedTarget)) dom.galleryScroll.classList.remove('external-drop-target');
-});
-
-dom.galleryScroll.addEventListener('drop', (event) => {
-  if (!isExternalFileDrag(event) || state.moveInProgress || !state.currentDirectory) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const sourcePaths = droppedFilePaths(event.dataTransfer.files);
-  clearExternalDropTargets();
-  void importExternalFilesToDirectory(sourcePaths, state.currentDirectory);
-});
-
-dom.tree.addEventListener('dragover', (event) => {
-  if (!isExternalFileDrag(event) || state.moveInProgress || !state.roots.length) return;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = 'move';
-  dom.tree.classList.add('external-drop-target');
-});
-
-dom.tree.addEventListener('dragleave', (event) => {
-  if (!dom.tree.contains(event.relatedTarget)) dom.tree.classList.remove('external-drop-target');
-});
-
-dom.tree.addEventListener('drop', (event) => {
-  if (!isExternalFileDrag(event) || state.moveInProgress || !state.root) return;
-  event.preventDefault();
-  const sourcePaths = droppedFilePaths(event.dataTransfer.files);
-  clearExternalDropTargets();
-  void importExternalFilesToDirectory(sourcePaths, state.root.path);
-});
-
-window.addEventListener('dragover', (event) => {
-  if (!isExternalFileDrag(event)) return;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = state.currentDirectory ? 'move' : 'none';
-}, true);
-
-window.addEventListener('drop', (event) => {
-  if (state.externalDragStarted) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    cancelReturnedExternalDrag();
-    return;
-  }
-  if (!isExternalFileDrag(event)) return;
-  event.preventDefault();
-  clearExternalDropTargets();
-  if (!state.currentDirectory) showToast('Сначала откройте папку в Lumina', 'error');
-}, true);
-
-window.addEventListener('dragleave', (event) => {
-  if (isExternalFileDrag(event) && !event.relatedTarget) clearExternalDropTargets();
-}, true);

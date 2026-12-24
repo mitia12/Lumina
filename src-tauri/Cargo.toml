@@ -1,0 +1,37 @@
+[package]
+name = "lumina"
+version = "4.0.0"
+edition = "2021"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = "2"
+cc = "1"
+
+[dependencies]
+tauri = "2"
+rfd = {version = "0.16", default-features = false, features = ["gtk3"]}
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+anyhow = "1"
+dunce = "1"
+url = "2"
+http-range = "0.1"
+crossbeam-channel = "0.5"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+open = "5"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+smoke = []
+
+[profile.release]
+opt-level = 3
+strip = true
+codegen-units = 8
+

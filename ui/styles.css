@@ -946,7 +946,8 @@ body.scrollbar-dragging {
   contain: layout paint style;
 }
 
-.media-card[draggable="true"] {
+.can-drag {
+  user-select: none;
   cursor: grab;
 }
 
@@ -2216,3 +2217,5 @@ body.file-dragging .tree-row[data-kind="directory"] {
     transition-duration: .01ms !important;
   }
 }
+
+.can-drag img, .can-drag video { -webkit-user-drag: none; }

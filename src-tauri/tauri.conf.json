@@ -1,0 +1,16 @@
+{
+  "productName": "Lumina Gallery",
+  "version": "4.0.0",
+  "identifier": "ru.lumina.gallery.rust",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "title": "Lumina Gallery", "width": 1500, "height": 940,
+      "minWidth": 940, "minHeight": 640, "center": true,
+      "backgroundColor": "#0b0d12", "dragDropEnabled": true
+    }],
+    "security": {"capabilities": [{"identifier":"window-events","windows":["main"],"permissions":["core:event:allow-listen","core:event:allow-unlisten"]}]}
+  },
+  "bundle": { "active": false, "icon": ["../ui/assets/icon.png","../ui/assets/icon.ico"] }
+}

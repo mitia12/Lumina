@@ -128,7 +128,6 @@ class Whiteboard {
       const paths = this.callbacks.draggedPaths();
       if (!this.current || !paths.length) return;
       event.preventDefault(); event.stopPropagation();
-      this.callbacks.cancelExternalDrag();
       const position = this.point(event);
       this.callbacks.resetDrag(); this.scroll.classList.remove('board-drop-target');
       void this.attach(paths, position).catch((error) => this.callbacks.error(error));
@@ -136,7 +135,7 @@ class Whiteboard {
     this.element.addEventListener('keydown', (event) => {
       const editing = event.target.matches('input, textarea, select');
       if (event.ctrlKey && event.key.toLowerCase() === 's') { event.preventDefault(); void this.save().catch(() => {}); }
-      else if (!editing && event.ctrlKey && event.key.toLowerCase() === 'z') { event.preventDefault(); this.undo(event.shiftKey); }
+      else if (!editing && event.ctrlKey && (event.code === 'KeyZ' || event.key.toLowerCase() === 'z')) { event.preventDefault(); this.undo(event.shiftKey); }
       else if (!editing && event.key === 'Delete') { event.preventDefault(); this.removeSelected(); }
       else if (event.key === 'Escape') {
         if (!this.leaveModal.classList.contains('hidden')) this.leaveModal.querySelector('[data-leave="cancel"]').click();
