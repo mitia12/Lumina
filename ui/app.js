@@ -77,6 +77,8 @@ const dom = {
   contextMenu: document.querySelector('#file-context-menu'),
   contextOpenDefault: document.querySelector('#context-open-default'),
   contextReveal: document.querySelector('#context-reveal'),
+  contextCopyPath: document.querySelector('#context-copy-path'),
+  contextCopyFile: document.querySelector('#context-copy-file'),
   contextFavorite: document.querySelector('#context-favorite'),
   contextLoopVideo: document.querySelector('#context-loop-video'),
   contextRename: document.querySelector('#context-rename'),
@@ -1370,6 +1372,8 @@ function bindViewer(element, item) {
       viewer.index = 0;
     }
     viewer.zoom = VIEWER_INITIAL_ZOOM;
+    // The modal makes controls outside the dialog inert.
+    viewer.dialog.append(dom.contextMenu, dom.toastRegion);
     viewer.dialog.showModal();
     document.querySelectorAll('.app-shell video, .app-shell audio').forEach(media => media.pause());
     viewer.prev.classList.toggle('hidden', viewer.items.length < 2);
@@ -1379,6 +1383,7 @@ function bindViewer(element, item) {
 }
 
 function clearViewerStage(keepImage = false) {
+  hideFileContextMenu();
   if (viewer.pendingImage) {
     viewer.pendingImage.removeAttribute('src');
     viewer.pendingImage = null;
@@ -1446,6 +1451,8 @@ async function showViewerImage(item) {
     if (viewer.pendingImage !== image) return;
     viewer.pendingImage = null;
     image.style.width = `${100 * image.naturalWidth / image.naturalHeight}cqh`;
+    image.addEventListener('contextmenu', event => showFileContextMenu(event, item));
+    hideFileContextMenu();
     // Replace and position synchronously, before the next paint.
     viewer.stage.replaceChildren(image);
     positionViewerImage(image, viewer.zoom, 0, 0);
@@ -1514,6 +1521,7 @@ function closeViewer() {
   clearViewerStage();
   viewer.items = [];
   viewer.dialog.close();
+  document.querySelector('.app-shell').append(dom.toastRegion, dom.contextMenu);
   const index = state.media.findIndex(entry => entry.path === item.path);
   if (index >= 0 && state.selected?.path !== item.path) {
     selectMedia(state.media[index]);
@@ -2005,16 +2013,19 @@ async function closeBoardWithin(items) {
   return true;
 }
 
-async function copyItems(item) {
+async function copyItems(item, { fileOnly = false } = {}) {
   if (!item || isLibraryRootPath(item.path)) return;
   try {
     if (whiteboard.autoSave) await whiteboard.save();
-    const selected = state.selectedPaths.has(item.path) ? selectedMediaItems() : [];
-    const result = await window.lumina.copyItems((selected.length ? selected : [item]).map((entry) => entry.path));
+    const selected = !fileOnly && state.selectedPaths.has(item.path) ? selectedMediaItems() : [];
+    const paths = (selected.length ? selected : [item]).map((entry) => entry.path);
+    const result = await window.lumina.copyItems(paths, fileOnly);
     state.hasCopiedItems = true;
     const copiedCount = typeof result === 'number' ? result : result.count;
     if (typeof result === 'object' && !result.external) {
       showToast(`Скопировано: ${copiedCount}. Не удалось поместить файлы в системный буфер обмена, вставка доступна внутри Lumina.`, 'error');
+    } else if (fileOnly) {
+      showToast('Файл скопирован. Вставьте его на сайте с помощью Ctrl+V.');
     } else {
       showToast(`Скопировано: ${copiedCount}. Вставьте в Lumina или в другое приложение.`);
     }
@@ -2051,6 +2062,7 @@ function showFileContextMenu(event, item) {
   const isRoot = isLibraryRootPath(item.path);
   dom.contextRename.disabled = isRoot;
   dom.contextCopy.disabled = isRoot;
+  dom.contextCopyFile.classList.toggle('hidden', item.kind === 'directory');
   dom.contextPaste.disabled = !state.hasCopiedItems;
   dom.contextDelete.disabled = false;
   dom.contextDetachRoot.classList.toggle('hidden', !isRoot);
@@ -2071,7 +2083,7 @@ function showFileContextMenu(event, item) {
   const top = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8));
   dom.contextMenu.style.left = `${left}px`;
   dom.contextMenu.style.top = `${top}px`;
-  dom.contextOpenDefault.focus();
+  (viewer.dialog.open ? dom.contextCopyPath : dom.contextOpenDefault).focus();
 }
 
 function openNameModal(mode, item) {
@@ -2531,6 +2543,22 @@ dom.contextReveal.addEventListener('click', async () => {
     showToast(`Не удалось открыть папку: ${formatError(error)}`, 'error');
   }
 });
+dom.contextCopyPath.addEventListener('click', async () => {
+  const item = state.contextItem;
+  hideFileContextMenu();
+  if (!item) return;
+  try {
+    await navigator.clipboard.writeText(item.path);
+    showToast('Локальный адрес скопирован.');
+  } catch (error) {
+    showToast(`Не удалось скопировать локальный адрес: ${formatError(error)}`, 'error');
+  }
+});
+dom.contextCopyFile.addEventListener('click', () => {
+  const item = state.contextItem;
+  hideFileContextMenu();
+  if (item) void copyItems(item, { fileOnly: true });
+});
 dom.contextFavorite.addEventListener('click', () => {
   const item = state.contextItem;
   hideFileContextMenu();
@@ -2702,6 +2730,11 @@ for (const type of ['keydown', 'keyup']) {
 }
 
 window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !dom.contextMenu.classList.contains('hidden')) {
+    event.preventDefault();
+    hideFileContextMenu();
+    return;
+  }
   if (viewer.dialog.open) {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -2720,10 +2753,6 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault(); event.stopPropagation(); void whiteboard.save().catch(() => {}); return;
   }
   const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target.isContentEditable;
-  if (event.key === 'Escape' && !dom.contextMenu.classList.contains('hidden')) {
-    hideFileContextMenu();
-    return;
-  }
   if (event.key === 'Escape' && !dom.deleteModal.classList.contains('hidden')) {
     closeDeleteModal();
     return;

@@ -1966,7 +1966,9 @@ body.file-dragging .tree-row[data-kind="directory"] {
 #viewer-prev { grid-area: 2 / 1; }
 #viewer-next { grid-area: 2 / 3; }
 
-#media-viewer button {
+#media-viewer #file-context-menu > :not(#context-copy-path, #context-copy-file) { display: none; }
+
+#media-viewer > button {
   width: 46px;
   height: 46px;
   border-radius: 50%;
@@ -1975,9 +1977,9 @@ body.file-dragging .tree-row[data-kind="directory"] {
   background: rgba(255, 255, 255, .08);
 }
 
-#media-viewer button svg { width: 24px; height: 24px; }
-#media-viewer button:hover { background: rgba(255, 255, 255, .18); }
-#media-viewer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#media-viewer > button svg { width: 24px; height: 24px; }
+#media-viewer > button:hover { background: rgba(255, 255, 255, .18); }
+#media-viewer > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 #viewer-stage {
   grid-area: 2 / 2;

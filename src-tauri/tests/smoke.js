@@ -40,6 +40,43 @@
       setAutoplay(false);
       await until(()=>!!virtualCards.get(state.media.indexOf(checkFile)), 'viewer card');
       const card=virtualCards.get(state.media.indexOf(checkFile));
+      test(typeof navigator.clipboard?.writeText==='function','text clipboard available');
+      const rightClick=element=>element.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+      async function checkCopyFile(element,expected,name) {
+        let copied;
+        const previous=state.hasCopiedItems;
+        window.lumina={...api,copyItems:async (paths,fileOnly)=>{
+          copied={paths,fileOnly};
+          return {count:paths.length,external:true};
+        }};
+        try {
+          rightClick(element);
+          const rect=dom.contextCopyFile.getBoundingClientRect();
+          const target=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+          test(dom.contextCopyFile.contains(target),name+' menu accessible');
+          target.click();
+          await until(()=>copied?.fileOnly && copied.paths.length===1 && copied.paths[0]===expected
+            && dom.contextMenu.classList.contains('hidden'),name);
+        } finally {
+          window.lumina=api;
+          state.hasCopiedItems=previous;
+        }
+      }
+      function checkCopyPath(element,expected,name) {
+        let copiedPath;
+        navigator.clipboard.writeText=async text=>{copiedPath=text;};
+        try {
+          rightClick(element);
+          const rect=dom.contextCopyPath.getBoundingClientRect();
+          const target=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+          test(dom.contextCopyPath.contains(target),name+' menu accessible');
+          target.click();
+          test(copiedPath===expected && dom.contextMenu.classList.contains('hidden'),name);
+        } finally {
+          delete navigator.clipboard.writeText;
+        }
+      }
+      checkCopyPath(card,dir+'\\img%50.png','copy local path');
       const doubleClick=element=>element.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));
       const press=key=>window.dispatchEvent(new KeyboardEvent('keydown',{key,cancelable:true}));
       card.click();
@@ -52,6 +89,14 @@
       clickAt(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
       test(viewer.dialog.open,'viewer image click stays open');
       const photo=viewer.stage.querySelector('img');
+      checkCopyPath(photo,checkFile.path,'viewer copy local path');
+      state.selectedPaths.add(find('movie.webm').path);
+      await checkCopyFile(photo,checkFile.path,'viewer copies only clicked file');
+      state.selectedPaths.delete(find('movie.webm').path);
+      test(viewer.dialog.open,'copy file keeps viewer open');
+      rightClick(photo);
+      press('Escape');
+      test(viewer.dialog.open && dom.contextMenu.classList.contains('hidden'),'viewer escape dismisses menu');
       const fit=Math.min(bounds.width,bounds.height);
       const picture=photo.getBoundingClientRect();
       test(Math.abs(picture.width-fit*0.72)<2 && Math.abs(picture.height-fit*0.72)<2,'viewer initial 72%');
@@ -70,6 +115,8 @@
       test(Math.abs(photo.getBoundingClientRect().width-fit*0.2)<2,'viewer minimum zoom');
       clickAt(bounds.left+4,bounds.top+4);
       test(!viewer.dialog.open && !viewer.stage.childElementCount,'viewer click empty margin');
+      checkCopyPath(card,checkFile.path,'gallery copy after viewer');
+      await checkCopyFile(card,checkFile.path,'gallery copy file');
       doubleClick(card.querySelector('img'));
       test(viewer.zoom===0.72,'viewer reset on reopen');
       wheel(-400);
@@ -87,7 +134,7 @@
         && viewer.x===0 && viewer.y===0,'viewer keeps zoom through video and centers photo');
       test(fullVideo.paused && !fullVideo.hasAttribute('src') && viewer.name.textContent===checkFile.name,'viewer release video');
       const previousPhoto=viewer.stage.querySelector('img');
-      const secondPhoto={kind:'image',name:'still.jpg',url:nextVideo.thumbnailUrl};
+      const secondPhoto={kind:'image',name:'still.jpg',path:dir+'\\still.jpg',url:nextVideo.thumbnailUrl};
       viewer.items.splice(1,0,secondPhoto);
       let firstSize;
       const watchSwap=new MutationObserver(()=>{
@@ -98,6 +145,8 @@
       viewer.next.click();
       test(viewer.stage.firstElementChild===previousPhoto,'viewer keeps previous frame during decode');
       await until(()=>firstSize!==undefined,'viewer swaps decoded photo');
+      checkCopyPath(viewer.stage.querySelector('img'),secondPhoto.path,'viewer copy after navigation');
+      await checkCopyFile(viewer.stage.querySelector('img'),secondPhoto.path,'viewer copy file after navigation');
       watchSwap.disconnect();
       test(Math.abs(firstSize-savedZoom)<0.01,'viewer first frame already zoomed');
       viewer.prev.click();

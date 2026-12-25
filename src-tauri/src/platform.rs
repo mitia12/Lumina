@@ -6,6 +6,13 @@ use std::sync::{
 };
 use tauri::{AppHandle, Emitter};
 
+#[derive(PartialEq)]
+pub enum Transfer {
+    Drag,
+    Copy,
+    FileOnly,
+}
+
 #[cfg(windows)]
 mod sys {
     use super::*;
@@ -43,10 +50,11 @@ mod sys {
         );
         Ok(())
     }
-    pub fn files(paths: &[PathBuf], drag: bool) -> Result<bool> {
+    pub fn files(paths: &[PathBuf], mode: Transfer) -> Result<bool> {
         let names: Vec<_> = paths.iter().map(|p| wide(p)).collect();
         let pointers: Vec<_> = names.iter().map(|n| n.as_ptr()).collect();
-        let image = !drag
+        // Keep the original file as the only paste option for web uploads.
+        let image = mode == Transfer::Copy
             && paths.len() == 1
             && crate::catalog::kind(&paths[0]) == "image"
             && paths[0].metadata()?.len() <= 32 * 1024 * 1024;
@@ -54,7 +62,7 @@ mod sys {
             shell_files(
                 pointers.as_ptr(),
                 paths.len() as u32,
-                drag as i32,
+                (mode == Transfer::Drag) as i32,
                 image as i32,
             )
         };
@@ -109,8 +117,8 @@ mod sys {
         open::that_detached(p.parent().unwrap_or(p))?;
         Ok(())
     }
-    pub fn files(paths: &[PathBuf], drag: bool) -> Result<bool> {
-        if drag {
+    pub fn files(paths: &[PathBuf], mode: Transfer) -> Result<bool> {
+        if mode == Transfer::Drag {
             return Ok(false);
         }
         let mut command = if std::env::var_os("WAYLAND_DISPLAY").is_some() {

@@ -261,7 +261,7 @@ fn action(app: &AppHandle, lib: &Library, op: &str, a: Value) -> Result<Value> {
                 app.run_on_main_thread(move || {
                     let lib = handle.state::<Arc<Library>>();
                     lib.outbound.store(true, Ordering::Release);
-                    let result = platform::files(&drag, true);
+                    let result = platform::files(&drag, platform::Transfer::Drag);
                     lib.outbound.store(false, Ordering::Release);
                     let _ = tx.send(result);
                 })?;
@@ -272,7 +272,12 @@ fn action(app: &AppHandle, lib: &Library, op: &str, a: Value) -> Result<Value> {
                     .collect();
                 return Ok(json!({"items":results,"cancelled":!done}));
             }
-            let external = platform::files(&selected, false).unwrap_or(false);
+            let mode = if a[1].as_bool().unwrap_or(false) {
+                platform::Transfer::FileOnly
+            } else {
+                platform::Transfer::Copy
+            };
+            let external = platform::files(&selected, mode).unwrap_or(false);
             let count = selected.len();
             *lib.copied.lock().unwrap() = selected;
             return Ok(json!({"count":count,"external":external}));
